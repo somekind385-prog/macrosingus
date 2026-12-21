@@ -22,7 +22,8 @@ jobs:
                  next
                }
                out { print > out }' project.txt
-          ls -R . 
+          sed -i 's#mavenCentral()#maven("https://maven-central.storage-download.googleapis.com/maven2/"); mavenCentral()#' settings.gradle.kts
+          ls -R .
           test -f settings.gradle.kts || { echo "project.txt не распаковался"; exit 1; }
 
       - uses: actions/setup-java@v4
