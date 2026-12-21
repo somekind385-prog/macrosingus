@@ -1,0 +1,1157 @@
+=== FILE: .gitignore ===
+*.iml
+.gradle/
+build/
+local.properties
+.idea/
+.DS_Store
+captures/
+.externalNativeBuild/
+=== FILE: README.md ===
+# Anastasya Macro
+
+Приложение для Android: по записи комбо (например `hE N3Q 2[N3D] N3E 2[N3D] N3E`) само нажимает кнопки игры
+с таймингами в кадрах из нашей таблицы. Нажатия вставляются через Shizuku (shell), планируются внутри
+shell-процесса с точностью около 1 мс. После прогона приложение показывает лог: план, факт и отклонение каждого нажатия.
+
+Только для офлайн-игр.
+
+## Как собрать APK через GitHub
+
+1. Создай на github.com новый репозиторий (можно приватный).
+2. Залей в него все файлы из этого архива (папка `.github` обязательно!). С ПК: `git init`, `git add .`,
+   `git commit -m init`, `git push`. С телефона удобнее Termux: `pkg install git unzip`, распаковать, `git push`.
+3. Открой вкладку **Actions**. Сборка запустится сама (или нажми Run workflow).
+4. Когда будет зелёная галка, открой запуск и скачай артефакт **AnastasyaMacro-debug-apk**, внутри `app-debug.apk`.
+5. Установи APK на телефон (разреши установку из неизвестных источников).
+
+Если сборка красная, открой лог шага «Build debug APK» и пришли мне текст ошибки. Я проект здесь собрать не мог,
+поэтому первая сборка может потребовать правки.
+
+## Подготовка телефона
+
+1. Установи **Shizuku** (Google Play или GitHub) и запусти его через беспроводную отладку (Параметры разработчика →
+   Беспроводная отладка → в Shizuku «Запуск через беспроводную отладку»). После перезагрузки телефона нужно запускать заново.
+2. На Xiaomi/HyperOS/MIUI включи в параметрах разработчика «Отладка по USB (настройки безопасности)», иначе системa
+   блокирует виртуальные нажатия.
+3. Открой Anastasya Macro:
+   - кнопка 1: выдать доступ Shizuku;
+   - кнопка 2: разрешить поверх других окон;
+   - кнопка 3: открыть панель.
+4. Запусти игру (в той ориентации, в которой будешь играть) и нажми на панели ⚙. Тапай по очереди:
+   атака, дэш, Q, E, центр джойстика. Точки сохранятся.
+5. Выбери комбо в приложении, нажми «Сохранить и показать расписание» (проверка без игры).
+6. В игре нажми ▶ на панели. Через 2.5 с (настраивается `startDelayMs`) комбо отыграется.
+   ■ останавливает. Лог последнего прогона в приложении.
+
+## Запись комбо
+
+- `hE` = Hold E (долгое нажатие), `Q` = ульта отдельно.
+- `N1`..`N5` = цепочка нормалок до N-го удара (N3 = N1, N2, N3).
+- Суффикс после N: `D` дэш, `W` walk (джойстик сдвигается вверх), `Q` отмена в Q, `E` отмена в Doom (первый, потом второй),
+  без суффикса = дождаться момента отмены.
+- `2[N3D]` = `N3D N3D`.
+
+## Подстройка кадров
+
+В приложении есть блок «Кадры и настройки». Значения те же, что в нашей модели. Если в игре отмена не проходит или
+комбо идёт слишком медленно, меняй числа (например `cancel3=18`) и смотри лог.
+
+Предупреждения в расписании: 3 дэша подряд (кд), перекрытие нажатий, комбо дольше 15 с.
+
+## Ограничения
+
+- Инъекция идёт одним пальцем: одновременно держать джойстик и жать атаку нельзя.
+- Walk cancel двигает персонажа вверх на экране на `walkOffset` пикселей, подбери направление и силу.
+- Если в логе большие отклонения, дело обычно в самой системе (энергосбережение): выключи экономию батареи для Shizuku.
+=== FILE: app/build.gradle.kts ===
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.example.anastasyamacro"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.example.anastasyamacro"
+        minSdk = 26
+        targetSdk = 33
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    buildFeatures {
+        aidl = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+}
+=== FILE: app/src/main/AndroidManifest.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="false"
+        android:label="Anastasya Macro"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".OverlayService"
+            android:exported="false" />
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+    </application>
+</manifest>
+=== FILE: app/src/main/aidl/com/example/anastasyamacro/IInjectService.aidl ===
+package com.example.anastasyamacro;
+
+interface IInjectService {
+    // Обязательный метод Shizuku, номер фиксирован
+    void destroy() = 16777114;
+
+    // script: строки "время_мкс,действие(D/M/U),x,y,метка"
+    boolean runScript(String script) = 1;
+    void stop() = 2;
+    boolean isRunning() = 3;
+    String getLog() = 4;
+    String ping() = 5;
+}
+=== FILE: app/src/main/java/com/example/anastasyamacro/ComboCompiler.kt ===
+package com.example.anastasyamacro
+
+import java.util.Locale
+
+data class Pt(val x: Float, val y: Float)
+
+class CompileResult(
+    val script: String,
+    val preview: String,
+    val warnings: List<String>,
+    val error: String?
+)
+
+private class Act(val tMs: Double, val label: String, val kind: Char, val p: Pt, val holdMs: Double)
+private class Ev(val tMs: Double, val a: Char, val p: Pt, val label: String)
+
+/**
+ * Превращает запись комбо вроде "hE N3Q 2[N3D] N3E 2[N3D] N3E" в расписание нажатий.
+ * N1..N5 = цепочка нормалок до N-го удара, суффикс: D дэш, W walk, Q ульта, E Doom, пусто = ждать момент отмены.
+ */
+object ComboCompiler {
+    const val DEFAULT_COMBO = "hE N3Q 2[N3D] N3E 2[N3D] N3E"
+    val POINT_NAMES = listOf("attack", "dash", "q", "e", "joy")
+
+    val DEFAULT_CFG = """# Кадры (fps ниже). Меняй под свои замеры.
+fps=60
+# время между ударами цепочки: N1->N2, N2->N3, N3->N4, N4->N5
+full1=16
+full2=32
+full3=28
+full4=46
+# через сколько кадров после ПОСЛЕДНЕГО нажатия цепочки можно отменить (N1..N5)
+cancel1=10
+cancel2=24
+cancel3=17
+cancel4=36
+cancel5=32
+# длительность действий в кадрах
+dash=16
+walk=20
+holdE=48
+hE=55
+q=113
+doom1=34
+doom2=45
+doom3=100
+# длительность обычного тапа, мс
+tapMs=40
+# пауза после нажатия ▶ до начала комбо, мс
+startDelayMs=2500
+# на сколько пикселей сдвигать джойстик при walk cancel (вверх)
+walkOffset=90
+# кд дэша для предупреждений, кадров (2 дэша подряд, потом кд)
+dashCd=105
+"""
+
+    fun parseCfg(text: String): Map<String, Double> {
+        val m = HashMap<String, Double>()
+        for (line in (DEFAULT_CFG + "\n" + text).lines()) {
+            val l = line.trim()
+            if (l.isEmpty() || l.startsWith("#")) continue
+            val i = l.indexOf('=')
+            if (i < 1) continue
+            val v = l.substring(i + 1).trim().replace(',', '.').toDoubleOrNull() ?: continue
+            m[l.substring(0, i).trim()] = v
+        }
+        return m
+    }
+
+    fun expand(s: String): List<String> {
+        var str = s
+        val re = Regex("(\\d+)\\[([^\\[\\]]*)\\]")
+        var guard = 0
+        while (guard++ < 50) {
+            val m = re.find(str) ?: break
+            val rep = (" " + m.groupValues[2].trim() + " ").repeat(m.groupValues[1].toInt())
+            str = str.substring(0, m.range.first) + rep + str.substring(m.range.last + 1)
+        }
+        return str.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    }
+
+    private fun err(msg: String) = CompileResult("", "", emptyList(), msg)
+
+    fun compile(combo: String, cfgText: String, pts: Map<String, Pt>, requirePoints: Boolean): CompileResult {
+        val cfg = parseCfg(cfgText)
+        fun c(k: String): Double = cfg[k] ?: 0.0
+        val fps = if (c("fps") > 0) c("fps") else 60.0
+        val fMs = 1000.0 / fps
+
+        val missing = POINT_NAMES.filter { !pts.containsKey(it) }
+        if (requirePoints && missing.isNotEmpty()) {
+            return err("Не заданы точки: ${missing.joinToString()}. Нажми ⚙ на панели и тапни по кнопкам игры.")
+        }
+        fun pt(n: String): Pt = pts[n] ?: Pt(0f, 0f)
+
+        val warnings = ArrayList<String>()
+        if (missing.isNotEmpty()) warnings.add("Точки не заданы: ${missing.joinToString()}")
+
+        val acts = ArrayList<Act>()
+        val dashFrames = ArrayList<Double>()
+        val dashCd = c("dashCd")
+        fun noteDash(at: Double) {
+            if (dashFrames.isNotEmpty() && at - dashFrames.last() >= dashCd) dashFrames.clear()
+            dashFrames.add(at)
+            if (dashFrames.size > 2) {
+                warnings.add("Дэш №${dashFrames.size} подряд на кадре ${at.toInt()}: кд дэша ${dashCd.toInt()} кадров")
+            }
+        }
+
+        var t = 0.0 // в кадрах
+        var doomN = 0
+        val tokenRe = Regex("^N([1-5])([DWQE]?)\$")
+        for (tok in expand(combo)) {
+            val u = tok.uppercase(Locale.ROOT)
+            if (u == "HE") {
+                acts.add(Act(t * fMs, "Hold E", 'H', pt("e"), c("holdE") * fMs))
+                t += c("hE")
+                continue
+            }
+            if (u == "Q") {
+                acts.add(Act(t * fMs, "Q", 'T', pt("q"), c("tapMs")))
+                t += c("q")
+                continue
+            }
+            val m = tokenRe.matchEntire(u) ?: return err("Не понял шаг: «$tok»")
+            val n = m.groupValues[1].toInt()
+            val cn = m.groupValues[2]
+            var off = 0.0
+            for (i in 1..n) {
+                acts.add(Act((t + off) * fMs, "N$i", 'T', pt("attack"), c("tapMs")))
+                if (i < n) off += c("full$i")
+            }
+            val cancelAt = t + off + c("cancel$n")
+            when (cn) {
+                "" -> t = cancelAt
+                "D" -> {
+                    noteDash(cancelAt)
+                    acts.add(Act(cancelAt * fMs, "Dash", 'T', pt("dash"), c("tapMs")))
+                    t = cancelAt + c("dash")
+                }
+                "W" -> {
+                    acts.add(Act(cancelAt * fMs, "Walk", 'W', pt("joy"), c("walk") * fMs))
+                    t = cancelAt + c("walk")
+                }
+                "Q" -> {
+                    acts.add(Act(cancelAt * fMs, "Q", 'T', pt("q"), c("tapMs")))
+                    t = cancelAt + c("q")
+                }
+                "E" -> {
+                    doomN++
+                    val dur = when (doomN) {
+                        1 -> c("doom1")
+                        2 -> c("doom2")
+                        else -> c("doom3")
+                    }
+                    acts.add(Act(cancelAt * fMs, "Doom$doomN", 'T', pt("e"), c("tapMs")))
+                    t = cancelAt + dur
+                }
+            }
+        }
+        if (acts.isEmpty()) return err("Комбо пустое")
+        acts.sortBy { it.tMs }
+
+        // перекрытия нажатий (инъекция однопальцевая)
+        var prevEnd = -1.0
+        var prevLabel = ""
+        for (a in acts) {
+            if (a.tMs < prevEnd) {
+                warnings.add("«${a.label}» на ${a.tMs.toInt()} мс начинается до конца «$prevLabel» (${prevEnd.toInt()} мс)")
+            }
+            prevEnd = a.tMs + a.holdMs
+            prevLabel = a.label
+        }
+
+        val startMs = c("startDelayMs")
+        val walkOff = c("walkOffset").toFloat()
+        val evs = ArrayList<Ev>()
+        for (a in acts) {
+            val t0 = startMs + a.tMs
+            evs.add(Ev(t0, 'D', a.p, a.label))
+            if (a.kind == 'W') {
+                val moved = Pt(a.p.x, a.p.y - walkOff)
+                evs.add(Ev(t0 + 30, 'M', moved, a.label))
+                evs.add(Ev(t0 + a.holdMs, 'U', moved, a.label))
+            } else {
+                evs.add(Ev(t0 + a.holdMs, 'U', a.p, a.label))
+            }
+        }
+        val sbScript = StringBuilder()
+        for (e in evs) {
+            sbScript.append(
+                String.format(
+                    Locale.US, "%d,%c,%.1f,%.1f,%s\n",
+                    (e.tMs * 1000.0).toLong(), e.a, e.p.x, e.p.y, e.label
+                )
+            )
+        }
+
+        val lastFrame = acts.last().tMs / fMs
+        if (lastFrame / fps > 15.0) warnings.add("Комбо дольше 15 с (Honor может закончиться)")
+        val sb = StringBuilder()
+        sb.append(
+            String.format(
+                Locale.US, "Нажатий: %d. Последнее на кадре %.0f (%.2f с). Старт через %.0f мс.\n\n",
+                acts.size, lastFrame, lastFrame / fps, startMs
+            )
+        )
+        for (a in acts) {
+            sb.append(String.format(Locale.US, "%7.0f мс  кадр %4.0f  %s\n", a.tMs, a.tMs / fMs, a.label))
+        }
+        return CompileResult(sbScript.toString(), sb.toString(), warnings, null)
+    }
+}
+=== FILE: app/src/main/java/com/example/anastasyamacro/InjectService.kt ===
+package com.example.anastasyamacro
+
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.MotionEvent
+import java.lang.reflect.Method
+import java.util.Locale
+import java.util.concurrent.locks.LockSupport
+import kotlin.system.exitProcess
+
+/**
+ * Работает в отдельном процессе с правами shell (запускается через Shizuku).
+ * Сам планирует нажатия по времени и вставляет touch-события напрямую в InputManager,
+ * поэтому задержка от Binder и приложения на тайминги не влияет.
+ */
+class InjectService : IInjectService.Stub() {
+
+    private class Evt(val tUs: Long, val a: Char, val x: Float, val y: Float, val label: String)
+
+    private var target: Any? = null
+    private var injectMethod: Method? = null
+    private var threeArgs = false
+    private var setupError = ""
+
+    @Volatile private var running = false
+    @Volatile private var stopFlag = false
+    @Volatile private var logText = ""
+
+    init {
+        setup()
+    }
+
+    private fun setup() {
+        val errors = StringBuilder()
+        val classes = listOf(
+            "android.hardware.input.InputManager",
+            "android.hardware.input.InputManagerGlobal"
+        )
+        for (cn in classes) {
+            try {
+                val cls = Class.forName(cn)
+                val getInstance = cls.getDeclaredMethod("getInstance")
+                getInstance.isAccessible = true
+                val inst = getInstance.invoke(null)
+                if (inst == null) {
+                    errors.append("$cn: getInstance вернул null; ")
+                    continue
+                }
+                val intType = Int::class.javaPrimitiveType
+                var found: Method? = null
+                var three = false
+                for (m in cls.declaredMethods) {
+                    if (m.name != "injectInputEvent") continue
+                    val p = m.parameterTypes
+                    if (p.size == 2 && p[0] == InputEvent::class.java && p[1] == intType) {
+                        found = m
+                        three = false
+                        break
+                    }
+                    if (p.size == 3 && p[0] == InputEvent::class.java && p[1] == intType && p[2] == intType && found == null) {
+                        found = m
+                        three = true
+                    }
+                }
+                if (found == null) {
+                    errors.append("$cn: нет injectInputEvent; ")
+                    continue
+                }
+                found.isAccessible = true
+                target = inst
+                injectMethod = found
+                threeArgs = three
+                return
+            } catch (e: Throwable) {
+                errors.append("$cn: $e; ")
+            }
+        }
+        setupError = errors.toString()
+    }
+
+    private fun inject(ev: MotionEvent): Boolean {
+        val m = injectMethod ?: return false
+        return try {
+            val r = if (threeArgs) m.invoke(target, ev, 0, -1) else m.invoke(target, ev, 0)
+            (r as? Boolean) ?: true
+        } catch (e: Throwable) {
+            false
+        }
+    }
+
+    private fun motion(downTime: Long, action: Int, x: Float, y: Float): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val ev = MotionEvent.obtain(downTime, now, action, x, y, 0)
+        ev.source = InputDevice.SOURCE_TOUCHSCREEN
+        val ok = inject(ev)
+        ev.recycle()
+        return ok
+    }
+
+    private fun parse(script: String): List<Evt> {
+        val out = ArrayList<Evt>()
+        for (line in script.lines()) {
+            val p = line.trim().split(",", limit = 5)
+            if (p.size < 4) continue
+            try {
+                out.add(Evt(p[0].toLong(), p[1][0], p[2].toFloat(), p[3].toFloat(), if (p.size > 4) p[4] else ""))
+            } catch (_: Throwable) {
+            }
+        }
+        out.sortWith(compareBy<Evt> { it.tUs }.thenBy {
+            when (it.a) {
+                'U' -> 0
+                'M' -> 1
+                else -> 2
+            }
+        })
+        return out
+    }
+
+    private fun waitUntil(targetNs: Long) {
+        while (true) {
+            if (stopFlag) return
+            val rem = targetNs - System.nanoTime()
+            if (rem <= 0) return
+            if (rem > 2_000_000L) LockSupport.parkNanos(rem - 1_500_000L)
+        }
+    }
+
+    override fun runScript(script: String): Boolean {
+        if (running) return false
+        if (injectMethod == null) {
+            logText = "Инъекция недоступна: $setupError"
+            return false
+        }
+        val evts = parse(script)
+        if (evts.isEmpty()) {
+            logText = "Пустой сценарий"
+            return false
+        }
+        running = true
+        stopFlag = false
+        logText = ""
+        Thread {
+            val sb = StringBuilder()
+            var downActive = false
+            var lastX = 0f
+            var lastY = 0f
+            var downTime = 0L
+            var sum = 0.0
+            var maxAbs = 0.0
+            var cnt = 0
+            val t0 = System.nanoTime() + 200_000_000L
+            try {
+                for (e in evts) {
+                    if (stopFlag) break
+                    waitUntil(t0 + e.tUs * 1000L)
+                    if (stopFlag) break
+                    val actual = System.nanoTime()
+                    when (e.a) {
+                        'D' -> {
+                            downTime = SystemClock.uptimeMillis()
+                            motion(downTime, MotionEvent.ACTION_DOWN, e.x, e.y)
+                            downActive = true
+                        }
+                        'M' -> motion(downTime, MotionEvent.ACTION_MOVE, e.x, e.y)
+                        'U' -> {
+                            motion(downTime, MotionEvent.ACTION_UP, e.x, e.y)
+                            downActive = false
+                        }
+                    }
+                    lastX = e.x
+                    lastY = e.y
+                    if (e.a == 'D') {
+                        val planMs = e.tUs / 1000.0
+                        val factMs = (actual - t0) / 1_000_000.0
+                        val d = factMs - planMs
+                        sum += d
+                        if (Math.abs(d) > maxAbs) maxAbs = Math.abs(d)
+                        cnt++
+                        sb.append(
+                            String.format(
+                                Locale.US, "%-8s план %8.1f мс  факт %8.1f мс  Δ %+6.1f мс\n",
+                                e.label, planMs, factMs, d
+                            )
+                        )
+                    }
+                }
+                if (downActive) motion(downTime, MotionEvent.ACTION_UP, lastX, lastY)
+            } catch (t: Throwable) {
+                sb.append("Ошибка: $t\n")
+            }
+            if (cnt > 0) {
+                sb.append(
+                    String.format(
+                        Locale.US, "\nНажатий: %d, средняя Δ %+.2f мс, максимум |Δ| %.2f мс (1 кадр = 16.7 мс)\n",
+                        cnt, sum / cnt, maxAbs
+                    )
+                )
+            }
+            if (stopFlag) sb.append("(остановлено вручную)\n")
+            logText = sb.toString()
+            running = false
+        }.start()
+        return true
+    }
+
+    override fun stop() {
+        stopFlag = true
+    }
+
+    override fun isRunning(): Boolean = running
+
+    override fun getLog(): String = logText
+
+    override fun ping(): String = if (injectMethod != null) "OK" else "ERR: $setupError"
+
+    override fun destroy() {
+        stopFlag = true
+        exitProcess(0)
+    }
+}
+=== FILE: app/src/main/java/com/example/anastasyamacro/MainActivity.kt ===
+package com.example.anastasyamacro
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import rikka.shizuku.Shizuku
+
+class MainActivity : Activity() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var status: TextView
+    private lateinit var pointsView: TextView
+    private lateinit var comboEdit: EditText
+    private lateinit var cfgEdit: EditText
+    private lateinit var out: TextView
+
+    private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        runOnUiThread { updateStatus() }
+    }
+    private val binderListener = Shizuku.OnBinderReceivedListener {
+        runOnUiThread { updateStatus() }
+    }
+    private val deadListener = Shizuku.OnBinderDeadListener {
+        runOnUiThread { updateStatus() }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun addText(parent: LinearLayout, text: String, size: Float = 14f, bold: Boolean = false): TextView {
+        val tv = TextView(this)
+        tv.text = text
+        tv.textSize = size
+        if (bold) tv.setTypeface(null, Typeface.BOLD)
+        tv.setPadding(0, dp(8), 0, dp(4))
+        parent.addView(tv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        return tv
+    }
+
+    private fun addBtn(parent: LinearLayout, text: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = text
+        b.isAllCaps = false
+        b.setOnClickListener { onClick() }
+        parent.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        return b
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(16), dp(40), dp(16), dp(24))
+        val sv = ScrollView(this)
+        sv.addView(root)
+        setContentView(sv)
+
+        addText(root, "Anastasya Macro", 22f, true)
+        addText(root, "Только для офлайн-игр. Кнопки нажимаются через Shizuku, тайминги считаются в кадрах.")
+
+        status = addText(root, "…")
+        addBtn(root, "1. Выдать доступ Shizuku") {
+            try {
+                if (!Shizuku.pingBinder()) {
+                    status.text = "Shizuku не запущен. Открой приложение Shizuku и запусти его."
+                } else {
+                    Shizuku.requestPermission(1001)
+                }
+            } catch (e: Throwable) {
+                status.text = "Ошибка Shizuku: $e"
+            }
+        }
+        addBtn(root, "2. Разрешить отображение поверх других окон") {
+            if (!Settings.canDrawOverlays(this)) {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            } else {
+                status.text = status.text.toString() + "\nOverlay уже разрешён."
+            }
+        }
+        addBtn(root, "3. Открыть панель поверх игры") {
+            if (!Settings.canDrawOverlays(this)) {
+                status.text = "Сначала разреши overlay (кнопка 2)."
+            } else {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 5)
+                }
+                startForegroundService(Intent(this, OverlayService::class.java))
+            }
+        }
+        addBtn(root, "Закрыть панель") {
+            stopService(Intent(this, OverlayService::class.java))
+        }
+        pointsView = addText(root, "")
+        addText(root, "Панель: ≡ тянуть, ▶ запуск, ■ стоп, ⚙ задать точки (тапни по кнопкам игры в той же ориентации), ✕ закрыть. Нажми на статус, чтобы переподключиться.", 12f)
+
+        addText(root, "Комбо", 18f, true)
+        addText(root, "N1..N5 = цепочка до N-го удара. Суффикс: D дэш, W walk, Q ульта, E Doom (1-й, потом 2-й). hE = Hold E, Q = ульта отдельно. 2[X] = X дважды.", 12f)
+        comboEdit = EditText(this)
+        comboEdit.setText(prefs.combo)
+        comboEdit.typeface = Typeface.MONOSPACE
+        root.addView(comboEdit)
+
+        val presets = listOf(
+            "Лучший ≈12.3 с (5840%)" to "hE N3Q 2[N3D] N3E 2[N3D] N3E",
+            "Строго 12 с (5640%)" to "hE N3Q 2[N3D] N3E 2[N3D] N3",
+            "Твой комбо (5840%, 12.5 с)" to "hE N3Q 2[N3D] 2[N3E] N3D N3",
+            "13 с (6031%)" to "hE N3Q N1D N3D N3E 2[N3D] N3E N3"
+        )
+        for ((name, combo) in presets) {
+            addBtn(root, name) { comboEdit.setText(combo) }
+        }
+
+        addText(root, "Кадры и настройки", 18f, true)
+        cfgEdit = EditText(this)
+        cfgEdit.setText(prefs.cfg)
+        cfgEdit.typeface = Typeface.MONOSPACE
+        cfgEdit.textSize = 12f
+        cfgEdit.minLines = 10
+        cfgEdit.gravity = Gravity.TOP
+        root.addView(cfgEdit)
+
+        addBtn(root, "Сохранить и показать расписание") {
+            prefs.combo = comboEdit.text.toString()
+            prefs.cfg = cfgEdit.text.toString()
+            val r = ComboCompiler.compile(prefs.combo, prefs.cfg, prefs.points(), false)
+            val err = r.error
+            out.text = if (err != null) {
+                err
+            } else {
+                (if (r.warnings.isEmpty()) "" else "⚠ " + r.warnings.joinToString("\n⚠ ") + "\n\n") + r.preview
+            }
+        }
+        addBtn(root, "Сбросить кадры по умолчанию") {
+            cfgEdit.setText(ComboCompiler.DEFAULT_CFG)
+        }
+
+        addText(root, "Расписание / лог последнего прогона", 18f, true)
+        out = addText(root, "", 12f)
+        out.typeface = Typeface.MONOSPACE
+        out.setTextIsSelectable(true)
+
+        try {
+            Shizuku.addBinderReceivedListenerSticky(binderListener)
+            Shizuku.addBinderDeadListener(deadListener)
+            Shizuku.addRequestPermissionResultListener(permListener)
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateStatus()
+        val names = mapOf("attack" to "атака", "dash" to "дэш", "q" to "Q", "e" to "E", "joy" to "джойстик")
+        val pts = prefs.points()
+        pointsView.text = "Точки: " + names.entries.joinToString(", ") { (k, v) ->
+            v + (if (pts.containsKey(k)) " ✓" else " ✗")
+        }
+        val log = prefs.lastLog
+        if (log.isNotEmpty()) out.text = log
+    }
+
+    override fun onDestroy() {
+        try {
+            Shizuku.removeBinderReceivedListener(binderListener)
+            Shizuku.removeBinderDeadListener(deadListener)
+            Shizuku.removeRequestPermissionResultListener(permListener)
+        } catch (_: Throwable) {
+        }
+        super.onDestroy()
+    }
+
+    private fun updateStatus() {
+        val s = try {
+            when {
+                !Shizuku.pingBinder() -> "Shizuku: не запущен (открой Shizuku и запусти через беспроводную отладку)"
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> "Shizuku: работает, доступ выдан ✓"
+                else -> "Shizuku: работает, но нет доступа (кнопка 1)"
+            }
+        } catch (e: Throwable) {
+            "Shizuku: ошибка $e"
+        }
+        val ov = if (Settings.canDrawOverlays(this)) "Overlay: разрешён ✓" else "Overlay: не разрешён"
+        status.text = "$s\n$ov"
+    }
+}
+=== FILE: app/src/main/java/com/example/anastasyamacro/OverlayService.kt ===
+package com.example.anastasyamacro
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import rikka.shizuku.Shizuku
+
+class OverlayService : Service() {
+
+    private lateinit var wm: WindowManager
+    private lateinit var prefs: Prefs
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var panel: LinearLayout? = null
+    private var panelLp: WindowManager.LayoutParams? = null
+    private var statusView: TextView? = null
+    private var calView: View? = null
+
+    private var inject: IInjectService? = null
+    private var bound = false
+
+    private val userArgs by lazy {
+        Shizuku.UserServiceArgs(ComponentName(packageName, InjectService::class.java.name))
+            .daemon(false)
+            .processNameSuffix("inject")
+            .debuggable(false)
+            .version(1)
+    }
+
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            if (binder != null && binder.pingBinder()) {
+                val svc = IInjectService.Stub.asInterface(binder)
+                inject = svc
+                val p = try {
+                    svc.ping()
+                } catch (e: Throwable) {
+                    e.toString()
+                }
+                setStatus(if (p == "OK") "● готов" else "✕ $p")
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            inject = null
+            setStatus("✕ нет связи")
+        }
+    }
+
+    private val poll = object : Runnable {
+        override fun run() {
+            val s = inject
+            val going = try {
+                s != null && s.isRunning()
+            } catch (e: Throwable) {
+                false
+            }
+            if (going) handler.postDelayed(this, 250) else finishRun()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        prefs = Prefs(this)
+        startFg()
+        showPanel()
+        bindInject()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        try {
+            inject?.stop()
+        } catch (_: Throwable) {
+        }
+        try {
+            if (bound) Shizuku.unbindUserService(userArgs, conn, true)
+        } catch (_: Throwable) {
+        }
+        panel?.let { runCatching { wm.removeView(it) } }
+        calView?.let { runCatching { wm.removeView(it) } }
+        super.onDestroy()
+    }
+
+    private fun startFg() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("macro", "Macro", NotificationManager.IMPORTANCE_LOW))
+        val n = Notification.Builder(this, "macro")
+            .setContentTitle("Anastasya Macro")
+            .setContentText("Панель макроса активна")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .build()
+        startForeground(1, n)
+    }
+
+    private fun toast(s: String) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    }
+
+    private fun setStatus(s: String) {
+        handler.post { statusView?.text = s }
+    }
+
+    private fun bindInject() {
+        try {
+            if (!Shizuku.pingBinder()) {
+                setStatus("✕ Shizuku не запущен")
+                return
+            }
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                setStatus("✕ нет доступа Shizuku")
+                return
+            }
+            if (bound) {
+                runCatching { Shizuku.unbindUserService(userArgs, conn, false) }
+            }
+            Shizuku.bindUserService(userArgs, conn)
+            bound = true
+            setStatus("… подключаюсь")
+        } catch (e: Throwable) {
+            setStatus("✕ ${e.message}")
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun mkBtn(text: String, onClick: () -> Unit): TextView {
+        val tv = TextView(this)
+        tv.text = text
+        tv.setTextColor(Color.WHITE)
+        tv.textSize = 18f
+        tv.gravity = Gravity.CENTER
+        tv.setPadding(dp(12), dp(8), dp(12), dp(8))
+        tv.setOnClickListener { onClick() }
+        return tv
+    }
+
+    private fun showPanel() {
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.x = dp(8)
+        lp.y = dp(60)
+        panelLp = lp
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.HORIZONTAL
+        root.setBackgroundColor(0xCC10151F.toInt())
+
+        val handle = mkBtn("≡") {}
+        handle.setOnTouchListener(object : View.OnTouchListener {
+            var sx = 0f
+            var sy = 0f
+            var ix = 0
+            var iy = 0
+            override fun onTouch(v: View, e: MotionEvent): Boolean {
+                when (e.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        sx = e.rawX
+                        sy = e.rawY
+                        ix = lp.x
+                        iy = lp.y
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        lp.x = ix + (e.rawX - sx).toInt()
+                        lp.y = iy + (e.rawY - sy).toInt()
+                        runCatching { wm.updateViewLayout(root, lp) }
+                    }
+                }
+                return true
+            }
+        })
+        root.addView(handle)
+        root.addView(mkBtn("▶") { onRun() })
+        root.addView(mkBtn("■") { onStop() })
+        root.addView(mkBtn("⚙") { startCalibration() })
+        val st = mkBtn("… ") { bindInject() }
+        st.textSize = 13f
+        statusView = st
+        root.addView(st)
+        root.addView(mkBtn("✕") { stopSelf() })
+
+        panel = root
+        wm.addView(root, lp)
+    }
+
+    private fun onRun() {
+        val svc = inject
+        if (svc == null) {
+            bindInject()
+            toast("Нет связи с Shizuku-сервисом, пробую подключиться. Нажми ▶ ещё раз через пару секунд.")
+            return
+        }
+        val r = ComboCompiler.compile(prefs.combo, prefs.cfg, prefs.points(), true)
+        val err = r.error
+        if (err != null) {
+            toast(err)
+            return
+        }
+        try {
+            if (!svc.runScript(r.script)) {
+                toast("Не запустилось: ${svc.getLog()}")
+                return
+            }
+            setStatus("▶ идёт")
+            handler.postDelayed(poll, 400)
+        } catch (e: Throwable) {
+            toast(e.toString())
+        }
+    }
+
+    private fun onStop() {
+        try {
+            inject?.stop()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun finishRun() {
+        val txt = try {
+            inject?.getLog() ?: ""
+        } catch (e: Throwable) {
+            e.toString()
+        }
+        prefs.lastLog = "Комбо: ${prefs.combo}\n$txt"
+        setStatus("● готов")
+        toast("Готово. Лог открой в приложении.")
+    }
+
+    private fun startCalibration() {
+        if (calView != null) return
+        val steps = listOf(
+            "attack" to "АТАКУ",
+            "dash" to "ДЭШ",
+            "q" to "Q (ульту)",
+            "e" to "E (навык)",
+            "joy" to "ЦЕНТР ДЖОЙСТИКА"
+        )
+        var idx = 0
+        val tv = TextView(this)
+        tv.textSize = 24f
+        tv.setTextColor(Color.WHITE)
+        tv.gravity = Gravity.CENTER
+        tv.setBackgroundColor(0x88000000.toInt())
+        fun label() {
+            tv.text = "Тапни по кнопке:\n${steps[idx].second}\n(${idx + 1}/${steps.size})"
+        }
+        label()
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        tv.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) {
+                prefs.setPoint(steps[idx].first, e.rawX, e.rawY)
+                idx++
+                if (idx >= steps.size) {
+                    runCatching { wm.removeView(tv) }
+                    calView = null
+                    toast("Точки сохранены")
+                } else {
+                    label()
+                }
+            }
+            true
+        }
+        calView = tv
+        wm.addView(tv, lp)
+    }
+}
+=== FILE: app/src/main/java/com/example/anastasyamacro/Prefs.kt ===
+package com.example.anastasyamacro
+
+import android.content.Context
+
+class Prefs(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+
+    var combo: String
+        get() = sp.getString("combo", ComboCompiler.DEFAULT_COMBO) ?: ComboCompiler.DEFAULT_COMBO
+        set(v) {
+            sp.edit().putString("combo", v).apply()
+        }
+
+    var cfg: String
+        get() = sp.getString("cfg", ComboCompiler.DEFAULT_CFG) ?: ComboCompiler.DEFAULT_CFG
+        set(v) {
+            sp.edit().putString("cfg", v).apply()
+        }
+
+    var lastLog: String
+        get() = sp.getString("lastLog", "") ?: ""
+        set(v) {
+            sp.edit().putString("lastLog", v).apply()
+        }
+
+    fun setPoint(name: String, x: Float, y: Float) {
+        sp.edit().putFloat("px_$name", x).putFloat("py_$name", y).apply()
+    }
+
+    fun points(): Map<String, Pt> {
+        val m = HashMap<String, Pt>()
+        for (n in ComboCompiler.POINT_NAMES) {
+            if (sp.contains("px_$n")) m[n] = Pt(sp.getFloat("px_$n", 0f), sp.getFloat("py_$n", 0f))
+        }
+        return m
+    }
+}
+=== FILE: build.gradle.kts ===
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+=== FILE: gradle.properties ===
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+=== FILE: settings.gradle.kts ===
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "AnastasyaMacro"
+include(":app")
