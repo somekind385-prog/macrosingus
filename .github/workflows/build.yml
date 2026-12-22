@@ -24,16 +24,11 @@ jobs:
                }
                out { print > out }' project.txt update.txt
           sed -i 's#mavenCentral()#maven("https://maven-central.storage-download.googleapis.com/maven2/"); mavenCentral()#' settings.gradle.kts
-          MAIN=app/src/main/java/com/example/anastasyamacro/MainActivity.kt
-          sed -i 's#^\( *\)val view = text(c, "", 15f)$#\1btn(c, "Инструменты+", 0xFF4B3A8C.toInt()) { startActivity(Intent(this, ToolsActivity::class.java)) }\n&#' "$MAIN"
-          grep -q 'ToolsActivity' "$MAIN" || { echo "кнопка «Инструменты+» не добавилась"; exit 1; }
           COMP=app/src/main/java/com/example/anastasyamacro/ComboCompiler.kt
           sed -i "s#^\( *\)if (a.tMs < prevEnd) {\$#\1if (a.kind == 'W') continue\n&#" "$COMP"
           grep -q "a.kind == 'W') continue" "$COMP" || { echo "правка мультитача не применилась"; exit 1; }
-          sed -i 's#^        t.setOnClickListener { click() }$#&\n        Fx.press(t)#' "$MAIN"
-          sed -i 's#^        status = null$#&\n        Fx.appear(body)#' "$MAIN"
-          sed -i '/^        show()$/{N;s/^        show()\n\(.*addRequestPermissionResultListener\)/\1/}' "$MAIN"
-          test "$(grep -c 'Fx\.' "$MAIN")" = 2 || { echo "анимации в MainActivity не применились"; exit 1; }
+          mkdir -p app/src/main/res/drawable-nodpi
+          for f in app/art/*.b64; do base64 -d -i "$f" > "app/src/main/res/drawable-nodpi/$(basename "$f" .b64).jpg"; done
           ls -R .
           test -f settings.gradle.kts || { echo "project.txt не распаковался"; exit 1; }
 
